@@ -4,9 +4,11 @@ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:
 const hex=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-512',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
 function constantEqual(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 const product=id=>Object.hasOwn(products,id)?products[id]:null;
-const mode=env=>env.PAYU_MODE==='test'&&env.PAYU_STAGING==='1'?'test':'live';
-function config(env){if(env.PAYU_MODE!=='test'||env.PAYU_STAGING!=='1'||!env.PAYU_KEY||!env.PAYU_SALT||!env.STORE_ORIGIN)return null;let origin;try{origin=new URL(env.STORE_ORIGIN);if(origin.protocol!=='https:'||origin.origin!==env.STORE_ORIGIN)return null;}catch{return null;}return{key:env.PAYU_KEY,salt:env.PAYU_SALT,origin:origin.origin,action:'https://test.payu.in/_payment',verify:'https://test.payu.in/merchant/postservice.php?form=2'};}
-export async function owns(db,user,id,env){const p=product(id);if(!user||!p)return false;if(!p.price)return true;return !!await db.prepare("SELECT txnid FROM store_orders WHERE user_id=? AND mode=? AND status='paid' AND (product_id=? OR product_id='bundle') LIMIT 1").bind(user.id,mode(env),id).first();}
+function staging(env){try{const u=new URL(env.STORE_ORIGIN);return env.PAYU_STAGING==='1'&&u.origin===env.STORE_ORIGIN&&u.protocol==='https:'&&u.hostname!=='littlebloom-kids.com'&&u.hostname!=='www.littlebloom-kids.com'&&!u.hostname.endsWith('.littlebloom-kids.com');}catch{return false;}}
+const mode=env=>staging(env)&&env.PAYU_MODE==='test'?'test':'live';
+function previewAllowed(request,user,env){return staging(env)&&env.STORE_PREVIEW==='1'&&!!env.STORE_PREVIEW_EMAIL&&user?.email?.toLowerCase()===env.STORE_PREVIEW_EMAIL.trim().toLowerCase()&&(!request||new URL(request.url).origin===env.STORE_ORIGIN);}
+function config(env){if(!staging(env)||env.PAYU_MODE!=='test'||!env.PAYU_KEY||!env.PAYU_SALT||!env.STORE_ORIGIN)return null;let origin;try{origin=new URL(env.STORE_ORIGIN);if(origin.protocol!=='https:'||origin.origin!==env.STORE_ORIGIN)return null;}catch{return null;}return{key:env.PAYU_KEY,salt:env.PAYU_SALT,origin:origin.origin,action:'https://test.payu.in/_payment',verify:'https://test.payu.in/merchant/postservice.php?form=2'};}
+export async function owns(db,user,id,env){const p=product(id);if(!user||!p)return false;if(!p.price)return true;if(previewAllowed(null,user,env)&&await db.prepare("SELECT txnid FROM store_orders WHERE user_id=? AND mode='preview' AND status='preview' AND (product_id=? OR product_id='bundle') LIMIT 1").bind(user.id,id).first())return true;return !!await db.prepare("SELECT txnid FROM store_orders WHERE user_id=? AND mode=? AND status='paid' AND (product_id=? OR product_id='bundle') LIMIT 1").bind(user.id,mode(env),id).first();}
 const amountMatches=(value,paise)=>/^\d+(\.\d{1,2})?$/.test(String(value))&&Math.round(Number(value)*100)===paise;
 export async function storeAPI(request,db,env){const url=new URL(request.url),route=url.pathname,c=config(env);
  if(!db)return json({error:'Store unavailable.'},503);
@@ -33,7 +35,15 @@ export async function storeAPI(request,db,env){const url=new URL(request.url),ro
   return new Response(null,{status:303,headers:{Location:c.origin+'/?payment='+(confirmed?'confirmed':'unconfirmed')+'#pricing','Cache-Control':'no-store'}});
  }
  const user=await sessionUser(request,db);if(!user)return json({error:'Sign in first.'},401);
- if(route==='/api/store/status'&&request.method==='GET'){const id=url.searchParams.get('product');if(!product(id))return json({error:'Unknown product'},404);return json({owned:await owns(db,user,id,env),checkoutEnabled:!!c&&url.origin===c.origin});}
+ if(route==='/api/store/status'&&request.method==='GET'){const id=url.searchParams.get('product');if(!product(id))return json({error:'Unknown product'},404);return json({owned:await owns(db,user,id,env),checkoutEnabled:!!c&&url.origin===c.origin,previewEnabled:previewAllowed(request,user,env)});}
+ if(route==='/api/store/preview'&&request.method==='POST'){
+  if(!previewAllowed(request,user,env)||request.headers.get('Origin')!==env.STORE_ORIGIN||!request.headers.get('Content-Type')?.startsWith('application/json'))return json({error:'Preview access unavailable'},403);
+  const raw=await request.text();if(raw.length>1024)return json({error:'Too large'},413);
+  let input;try{input=JSON.parse(raw)}catch{return json({error:'Invalid request'},400)}
+  const id=input.productId,p=product(id);if(!p?.price)return json({error:'Invalid product'},400);
+  if(!await owns(db,user,id,env))await db.prepare("INSERT INTO store_orders(txnid,user_id,product_id,amount,mode,status,created_at) VALUES(?,?,?,?,'preview','preview',?)").bind(crypto.randomUUID().replaceAll('-',''),user.id,id,p.price,Date.now()).run();
+  return json({preview:true,charged:false,productId:id});
+ }
  if(route!=='/api/store/checkout'||request.method!=='POST')return json({error:'Not found'},404);
  if(!c||url.origin!==c.origin)return json({error:'Checkout not enabled.'},503);
  if(request.headers.get('Origin')!==c.origin||!request.headers.get('Content-Type')?.startsWith('application/json'))return json({error:'Request not allowed'},403);
