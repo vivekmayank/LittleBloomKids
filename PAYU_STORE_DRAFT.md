@@ -1,0 +1,8 @@
+# Draft: one-time digital material purchases
+Price mapping is a proposal: one free sample, individual resources at INR 99/199/299, bundle INR 397. Current source is an October snapshot; compare with the actual deployed version before merging. Do not deploy this branch to production.
+- Checkout is intentionally test-only. On an isolated HTTPS staging host and separate database set PAYU_MODE=test, PAYU_STAGING=1, STORE_ORIGIN to exact HTTPS origin, and enter PAYU_KEY/PAYU_SALT as secret bindings. Never commit credentials.
+- Apply drizzle/0002_store_orders.sql in staging. Update Drizzle schema/journal as appropriate to the actual deployment tool.
+- Configure test webhook at /api/store/webhook; browser callbacks at /api/store/callback. Test success, failure, duplicate callback, amount/hash tampering, missing callback, network errors, additional charges, expired login and download authorization. Test purchases are isolated from live orders by mode.
+- Before production: reconcile refunds/pending orders, add purchase history/receipts, implement and test production credential switching, review terms/GST/refunds/contact details, replace full public previews with watermarked previews. The existing repository is public and contains downloadable PDFs; move paid material to private storage and audit prior exposure before selling it. Do not use this draft as live production code.
+- Existing build references .openai/hosting.json, not present in the repository tree; recover deployment config from original workspace.
+- PayU reference: https://docs.payu.in/docs/payu-hosted-checkout-build-integration and https://docs.payu.in/reference/verify_payment_api.
